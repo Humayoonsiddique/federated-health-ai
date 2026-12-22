@@ -1,126 +1,70 @@
-# Federated Learning for Privacy-Preserving Healthcare AI
+Federated Learning for Privacy-Preserving Healthcare AI
 
-Trains a chest X-ray classifier across simulated hospitals **without ever
-centralizing patient images** — real FedAvg federated learning (McMahan
-et al., 2017) via [Flower](https://flower.ai/), with a deliberately
-non-IID data split across hospitals (real institutions don't see identical
-patient populations) and a real centralized-training comparison to show
-what the privacy guarantee costs in accuracy. Aligned with Sorbonne's
-SCAI health-medicine research pillar and its Health Data Warehouse
-partnership with AP-HP, which deals with exactly this constraint (data
-that legally/ethically can't leave the hospital that generated it).
+Trains a chest X-ray classifier across simulated hospitals without ever putting patient images in one place. It uses FedAvg federated learning (McMahan et al., 2017) with Flower, a non-IID data split across hospitals (real hospitals do not see the same patient populations), and a centralised training baseline to show how much accuracy the privacy protection costs.
 
-## Why this matters, specifically
+Why this matters
 
-Medical data is usually legally restricted from leaving the institution
-that collected it (GDPR, HIPAA, hospital data governance). Federated
-learning lets multiple hospitals collaboratively train a shared model
-without pooling raw patient data anywhere — each hospital trains locally
-and only shares model weight updates. This repo demonstrates the actual
-mechanism, not just the concept: `src/client.py`'s `fit()` method
-literally never returns or transmits image data, only `state_dict()`
-values.
+Medical data is usually not allowed to leave the institution that collected it, because of laws such as GDPR and HIPAA and hospital data rules. Federated learning lets several hospitals train one shared model without pooling raw patient data. Each hospital trains locally and only shares model weight updates. This repo shows the actual mechanism, not only the idea: the fit() method in src/client.py never returns or sends image data, only state_dict() values.
 
-## Setup
-
-```bash
+Setup
+bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-```
+Dataset
 
-## Dataset
+Uses the 190-image chest X-ray training set from the medical-xai project (ieee8023/covid-chestxray-dataset), split unevenly across 3 simulated hospitals. See Non-IID partitioning below.
 
-Reuses the real 190-image chest X-ray training set from the companion
-`medical-xai` project (ieee8023/covid-chestxray-dataset), split
-**non-uniformly** across 3 simulated hospitals — see
-[Non-IID partitioning](#non-iid-partitioning) below.
-
-## Usage
-
-```bash
+Usage
+bash
 # Federated simulation (3 hospitals, FedAvg)
 python -m src.simulate --mode federated --num-hospitals 3 --num-rounds 10
 
-# Centralized baseline for comparison (same data, pooled)
+# Centralised baseline for comparison (same data, pooled)
 python -m src.simulate --mode centralized --num-rounds 10
 
-# Both, one after another
+# Both, one after the other
 python -m src.simulate --mode both
-```
+Non-IID partitioning
 
-## Non-IID partitioning
+src/data.py skews the class balance on purpose for each hospital. Hospital A sees mostly COVID cases and hospital C sees mostly non-COVID cases, like an ICU during an outbreak compared with a general clinic. A random, even split would make federated learning look easier than it really is.
 
-`src/data.py` deliberately skews the class distribution per hospital
-(hospital A sees mostly COVID cases, hospital C sees mostly non-COVID —
-plausible for, say, an outbreak-era ICU vs. a general clinic) rather than
-an easy random/uniform split, since uniform splits make federated
-learning look artificially easy.
+Partition used in this run:
 
-**Real partition from this repo's run:**
+Hospital	COVID	Non-COVID	Total
+A	48	16	64
+B	32	31	63
+C	16	47	63
+Results
 
-| Hospital | COVID | Non-COVID | Total |
-|---|---|---|---|
-| A | 48 | 16 | 64 |
-| B | 32 | 31 | 63 |
-| C | 16 | 47 | 63 |
+Federated (3 hospitals, FedAvg, 8 rounds, 2 local epochs per round):
 
-### Real results (this repo, this run)
+Round	Global val accuracy
+1	51.1%
+4	70.2% (best)
+5	59.6%
+8	68.1%
 
-**Federated (3 hospitals, FedAvg, 8 rounds, 2 local epochs/round):**
+Centralised baseline (same 190 images, pooled, 8 epochs):
 
-| Round | Global val accuracy |
-|---|---|
-| 1 | 51.1% |
-| 4 | **70.2%** (best) |
-| 5 | 59.6% |
-| 8 | 68.1% |
+Epoch	Val accuracy
+1	53.2%
+4	74.5% (best)
+8	66.0%
 
-**Centralized baseline (same 190 images, pooled, 8 epochs):**
+The gap: the best centralised accuracy is 74.5% and the best federated accuracy is 70.2%, so keeping the data separate costs about 4 points. This fits the general pattern in the federated learning literature, where some accuracy is traded for privacy, especially with non-IID data and few rounds. Both results move a lot between rounds because the validation set has only 47 images.
 
-| Epoch | Val accuracy |
-|---|---|
-| 1 | 53.2% |
-| 4 | **74.5%** (best) |
-| 8 | 66.0% |
-
-**The gap**: centralized best 74.5% vs. federated best 70.2% — a real,
-modest ~4-point accuracy cost for never pooling the data, consistent with
-the general pattern reported in FL literature (federated learning
-typically trades some accuracy, especially with non-IID data and limited
-rounds, for the privacy guarantee). Both numbers are noisy round-to-round
-given the small 47-image validation set — expected and reported honestly,
-not smoothed over.
-
-## Testing
-
-```bash
+Testing
+bash
 python -m pytest tests/test_pipeline.py -v
-```
 
-4 tests, all passing: verifies the non-IID skew is actually present (not
-just claimed), verifies partitions cover all data without overlap or
-loss, verifies model parameter serialization round-trips correctly
-(critical — a bug here would silently corrupt federated aggregation), and
-verifies a client's local training step actually runs and produces a
-finite loss.
+4 tests, all passing. They check that the non-IID skew is really present, that the partitions cover all the data with no overlap or loss, that model parameters convert to and from the transfer format correctly (a bug here would silently break federated averaging), and that a client's local training step runs and gives a finite loss.
 
-## Extending toward real privacy guarantees
+Future work
 
-What's implemented here is the **architectural** privacy mechanism (raw
-data never leaves the client) — real deployments typically add:
+This repo implements the architectural privacy mechanism, meaning raw data never leaves the client. Real deployments usually add:
 
-- **Differential privacy**: clip and add calibrated noise to each
-  client's weight updates before sending them, so even the aggregated
-  model can't be reverse-engineered to leak individual patient data
-  (e.g. via the [Opacus](https://opacus.ai/) library).
-- **Secure aggregation**: cryptographic protocols so the server can
-  compute the average of client updates without seeing any individual
-  client's update in the clear.
+Differential privacy: clip each client's weight update and add calibrated noise before sending it, so the final model cannot be used to recover individual patient data (for example with Opacus).
+Secure aggregation: cryptographic protocols that let the server compute the average of the client updates without seeing any single client's update.
+License
 
-Both are real, substantial additions — flag if you want either built out
-as a follow-up rather than claimed without implementation.
-
-## License
-
-MIT — see `LICENSE`. X-ray data reused from the `medical-xai` project;
-see that repo's README for the original dataset's license terms.
+MIT, see LICENSE. X-ray data comes from the medical-xai project; see that repo's README for the original dataset's license terms.
